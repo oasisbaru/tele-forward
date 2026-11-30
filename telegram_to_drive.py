@@ -7,7 +7,10 @@ Fitur:
   masuk ke folder itu. Kirim "/stop" untuk berhenti.
 - Multi akun Drive: default otomatis (akun yang masih muat), bisa di-override
   dengan tag di caption, mis. "#akun2".
-- "/status" untuk melihat mode folder dan sisa ruang tiap akun.
+- "/pakai olive5" (atau kirim pesan "#olive5" saja): semua file berikutnya ke akun itu
+  tanpa folder khusus. "/stop" untuk kembali otomatis.
+- Tag akun yang salah ketik (mis. #olive4) ditolak dengan pesan, tidak diam-diam masuk ke akun lain.
+- "/status" untuk melihat mode folder, kunci akun, dan sisa ruang tiap akun.
 
 Catatan: repo public berarti log Actions dan state.json bisa dilihat siapa saja,
 jadi script ini sengaja TIDAK mencetak/menyimpan nama file, nama folder, atau isi chat.
@@ -38,7 +41,22 @@ if SOURCE.lstrip("-").isdigit():
 AUTO_MODE = (os.environ.get("AUTO_MODE") or "urut").lower()
 MARGIN = 50 * 1024 * 1024  # sisakan 50 MB agar tidak mepet penuh
 FOLDER_MIME = "application/vnd.google-apps.folder"
-STOP_CMDS = {"/stop", "/selesai", "/end"}
+STOP_CMDS = {"/stop", "/selesai", "/end", "/auto"}
+PAKAI_CMDS = {"/pakai", "/use"}
+HELP_CMDS = {"/help", "/bantuan", "/menu"}
+
+HELP_TEXT = (
+    "📖 Perintah:\n"
+    "• /folder Nama → file berikutnya masuk folder Nama\n"
+    "• /folder Nama #akun → sama, dikunci di akun tertentu\n"
+    "• /pakai akun (atau kirim #akun) → file berikutnya ke akun itu, tanpa folder\n"
+    "• /stop (atau /auto) → hentikan mode folder dan kunci akun\n"
+    "• /status → mode aktif dan sisa ruang tiap akun\n"
+    "• /help → pesan ini\n"
+    "\n"
+    "🏷️ Caption #akun pada file/album: akun untuk file itu saja.\n"
+    "Tanpa perintah apa pun: akun dipilih otomatis."
+)
 STATUS_CMDS = {"/status", "/akun"}
 
 
@@ -49,7 +67,7 @@ class UserError(Exception):
 # ---------------------------------------------------------------- state
 
 def load_state():
-    state = {"last_id": None, "session_msg": None, "session_account": None}
+    state = {"last_id": None, "session_msg": None, "session_account": None, "lock_account": None}
     if STATE.exists():
         state.update(json.loads(STATE.read_text()))
     return state
@@ -78,6 +96,15 @@ def parse_command(text):
 def account_tag(text, names):
     for tag in re.findall(r"#(\w+)", (text or "").lower()):
         if tag in names:
+            return tag
+    return None
+
+
+def unknown_account_tag(text, names):
+    """Tag yang mirip nama akun (mis. #olive4) tapi tidak terdaftar: kemungkinan salah ketik."""
+    bases = {n.rstrip("0123456789") for n in names}
+    for tag in re.findall(r"#(\w+)", (text or "").lower()):
+        if tag not in names and tag.rstrip("0123456789") in bases:
             return tag
     return None
 
@@ -290,7 +317,9 @@ async def main():
         device_model="Sync Bot",
         app_version="1.0",
     )
-    await client.start()
+    await client.connect()
+    if not await client.is_user_authorized():
+        sys.exit("Session Telegram tidak valid. Buat ulang TG_SESSION.")
     state = load_state()
 
     # Run pertama: tandai posisi terakhir, jangan unduh riwayat lama.
@@ -324,11 +353,15 @@ async def main():
 
     # Album: caption (dan tag #akun) biasanya hanya ada di satu pesan, berlaku untuk satu album.
     group_tags = {}
+    group_bad = {}
     for m in todo:
         if m.grouped_id:
             t = account_tag(m.raw_text, pool.names)
             if t:
                 group_tags[m.grouped_id] = t
+            bad = unknown_account_tag(m.raw_text, pool.names)
+            if bad:
+                group_bad[m.grouped_id] = bad
 
     failed = False
 
@@ -347,19 +380,38 @@ async def main():
                         state["session_account"] = tag
                         where = f"akun {tag}" if tag else "akun otomatis"
                         await reply(client, m, f"📂 Mode folder aktif: {name} ({where}). Kirim /stop untuk berhenti.")
+                elif cmd in PAKAI_CMDS or (cmd is None and re.fullmatch(r"#\w+", (m.raw_text or "").strip())):
+                    is_cmd = cmd in PAKAI_CMDS
+                    arg = rest if is_cmd else (m.raw_text or "").strip()
+                    tag = (arg.lstrip("#").lower().split() or [""])[0]
+                    if tag in pool.names:
+                        state["lock_account"] = tag
+                        await reply(client, m, f"🔒 Semua file berikutnya disimpan ke akun {tag} (tanpa folder khusus). Kirim /stop untuk kembali otomatis.")
+                    elif is_cmd or unknown_account_tag(arg, pool.names):
+                        await reply(client, m, f"❌ Akun '{tag}' tidak dikenal. Pilihan: {', '.join(pool.names)}")
                 elif cmd in STOP_CMDS:
-                    if session_folder:
-                        await reply(client, m, f"⏹️ Mode folder '{session_folder}' dihentikan. File berikutnya masuk folder utama.")
+                    lock = state.get("lock_account")
+                    if session_folder or lock:
+                        parts = []
+                        if session_folder:
+                            parts.append(f"mode folder '{session_folder}'")
+                        if lock:
+                            parts.append(f"kunci akun {lock}")
+                        await reply(client, m, "⏹️ Dihentikan: " + " dan ".join(parts) + ". File berikutnya kembali otomatis ke folder utama.")
                     else:
-                        await reply(client, m, "Tidak ada mode folder yang aktif.")
+                        await reply(client, m, "Tidak ada mode folder atau kunci akun yang aktif.")
                     session_folder = None
                     state["session_msg"] = None
                     state["session_account"] = None
+                    state["lock_account"] = None
+                elif cmd in HELP_CMDS:
+                    await reply(client, m, HELP_TEXT + "\n\nAkun tersedia: " + ", ".join(pool.names))
                 elif cmd in STATUS_CMDS:
                     pool.connect_all()
                     lines = [
                         f"📂 Mode folder: {session_folder} ({state['session_account'] or 'otomatis'})"
                         if session_folder else "📂 Mode folder: tidak aktif",
+                        f"🔒 Kunci akun: {state.get('lock_account') or 'tidak aktif'}",
                         f"⚙️ Pemilihan akun otomatis: {AUTO_MODE}",
                     ]
                     for a in pool.accounts:
@@ -380,9 +432,14 @@ async def main():
                 print("SKIP: 1 file sudah ada di Drive")
                 continue
 
+            bad = unknown_account_tag(m.raw_text, pool.names) or (group_bad.get(m.grouped_id) if m.grouped_id else None)
+            if bad:
+                raise UserError(f"Akun '{bad}' tidak dikenal. Pilihan: {', '.join(pool.names)}")
             forced = account_tag(m.raw_text, pool.names)
             if not forced and m.grouped_id:
                 forced = group_tags.get(m.grouped_id)
+            if not forced:
+                forced = state.get("lock_account")
             preferred = state["session_account"] if session_folder else None
             size = m.file.size or 0
 
