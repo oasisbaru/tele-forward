@@ -36,6 +36,8 @@ jobs:
           GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
           SOURCE_CHAT: ${{ vars.SOURCE_CHAT }}
           DRIVE_FOLDER_NAME: ${{ vars.DRIVE_FOLDER_NAME }}
+          GOOGLE_ACCOUNTS: ${{ secrets.GOOGLE_ACCOUNTS }}
+          AUTO_MODE: ${{ vars.AUTO_MODE }}
         run: python telegram_to_drive.py
 
       - name: Simpan state (dan keepalive)
