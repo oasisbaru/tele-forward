@@ -287,6 +287,8 @@ async def main():
         StringSession(os.environ["TG_SESSION"]),
         int(os.environ["TG_API_ID"]),
         os.environ["TG_API_HASH"],
+        device_model="Sync Bot",
+        app_version="1.0",
     )
     await client.start()
     state = load_state()
